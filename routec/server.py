@@ -191,7 +191,7 @@ class App:
     def h_submit(self, q, b):
         kind = b.get("kind")
         if kind not in ("click", "rclick", "dclick", "move", "hover", "type", "key", "wheel", "click_text",
-                        "batch", "calibrate", "wake"):
+                        "batch", "calibrate", "wake", "selftest"):
             return 400, {"error": "unknown job kind %r" % kind}
         params = b.get("params") or {}
         if kind == "batch":

@@ -28,7 +28,14 @@ Full path if PATH lacks it: `/opt/homebrew/bin/routec`.
    tell Eugene. **Never type a password.**
 3. `routec presence`. If `ACTIVE`, Eugene (or another agent) is using the laptop: read only, do
    not send input, try later. Input commands enforce this themselves and refuse with
-   `human_active`.
+   `human_active`. A quiet verdict that says `mail-list change only` (kind
+   `mail_list_change_only`) means Outlook updated its Inbox list or counts by itself (new mail),
+   not a person: input is allowed.
+
+4. Before any run that will click or type: take the lease and run `routec selftest`. It clicks
+   Start, confirms the menu opened and closes it (a few seconds). `PASS` means clicks register.
+   `RECOVERED` means they were dead and it fixed them: carry on, and tell Eugene. `FAIL` means
+   clicks are not reaching Windows: do not send input; read only, and tell Eugene.
 
 ## Reading (safe any time, no lease)
 
@@ -57,8 +64,12 @@ routec release <your-slug>                     # ALWAYS, including after a failu
   `routec job <id>`. Never re-send the command.** Re-sending with `--id <id>` is also safe: it
   returns the existing job and runs nothing.
 - `may_have_executed: true` on a failed job means read the screen before anything else.
-- Each click reports `screen_change`. A `warning: no visible change` means check the target on a
+- Each click reports `screen_change` with `effect: visible | none`, watched for about a second
+  against a frame taken with the pointer already in place. `none` means check the target on a
   fresh read; do not just click again.
+- After two clicks in a row with no effect, typing is refused (`dead_clicks`): text typed after a
+  click that did not land goes to whatever has focus. Run `routec selftest`; if it passes, click
+  the field again and retype. Never reach for `--force` to get past this unread.
 - Typing has no length limit (it runs in the daemon). Typing is refused while a password prompt
   or lock screen is visible.
 - No backspace key name: use `back`. Control is `ctr-l`. Bare `r` / `del` are refused (Laurel

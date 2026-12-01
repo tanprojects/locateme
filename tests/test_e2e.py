@@ -166,3 +166,85 @@ def test_status_wakes_an_idle_stream(daemon, capsys):
     code, out, err = run(capsys, "status", "--deep")
     assert code == 0 and out.startswith("OK: live"), out
     assert "lock check: not locked" in out
+
+
+# ── click health (1 Dec 2026: Windows ignored button presses and sessions typed blind) ──────────
+def start_menu_on_left_click(daemon, works=lambda: True):
+    """Make a left press toggle a fake Start menu, the way a working laptop would."""
+    state = {"open": False}
+
+    def on_command(cmd):
+        if cmd == "km.left(1)" and works():
+            state["open"] = not state["open"]
+            words = [w for w in daemon["ocr"].words if w[0] != "Pinned"]
+            daemon["ocr"].words = words + ([("Pinned", 40, 100)] if state["open"] else [])
+    daemon["port"].on_command = on_command
+    return state
+
+
+def test_dead_clicks_block_typing_until_selftest_passes(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    for _ in range(2):                                  # static screen: the clicks change nothing
+        code, out, err = run(capsys, "click", "200", "100")
+        assert json.loads(out)["result"]["screen_change"]["effect"] == "none"
+    code, out, err = run(capsys, "status")
+    assert "clicks: SUSPECT" in out
+    before = len(daemon["port"].sent)
+    code, out, err = run(capsys, "type", "outlook")
+    r = json.loads(out)
+    assert code == 1 and r["code"] == "dead_clicks" and r["may_have_executed"] is False
+    assert not any("km.string" in c for c in daemon["port"].sent[before:])
+    start_menu_on_left_click(daemon)
+    code, out, err = run(capsys, "selftest")
+    assert code == 0 and out.startswith("PASS: clicks register"), out + err
+    code, out, err = run(capsys, "type", "outlook")
+    assert code == 0, out + err
+
+
+def test_force_overrides_the_guard(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    for _ in range(2):
+        run(capsys, "click", "200", "100")
+    code, out, err = run(capsys, "type", "abc", "--force")
+    assert code == 0, out + err
+
+
+def test_visible_click_resets_the_streak(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    run(capsys, "click", "200", "100")
+    daemon["port"].on_command = lambda cmd: set_scene(daemon["cfg"], "live2") if cmd == "km.left(1)" else None
+    code, out, err = run(capsys, "click", "200", "100")
+    assert json.loads(out)["result"]["screen_change"]["effect"] == "visible"
+    daemon["port"].on_command = None
+    run(capsys, "click", "200", "100")                  # one dead click after a good one: not suspect
+    code, out, err = run(capsys, "type", "abc")
+    assert code == 0, out + err
+
+
+def test_selftest_fails_when_clicks_are_dead(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    code, out, err = run(capsys, "selftest", "--wait", "120")
+    assert code == 1 and out.startswith("FAIL: clicks are not registering"), out + err
+    sent = daemon["port"].sent
+    assert "km.middle(1)" in sent and "km.reboot()" in sent      # both recovery steps were tried
+    code, out, err = run(capsys, "status")
+    assert "clicks: FAILED" in out
+    code, out, err = run(capsys, "type", "abc")
+    assert json.loads(out)["code"] == "dead_clicks"
+
+
+def test_selftest_recovers_by_releasing_buttons(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    port = daemon["port"]
+    start_menu_on_left_click(daemon, works=lambda: "km.middle(0)" in port.sent)
+    code, out, err = run(capsys, "selftest", "--wait", "120")
+    assert code == 0 and out.startswith("RECOVERED"), out + err
+    assert "pressing and releasing every mouse button" in out
+    assert "km.reboot()" not in port.sent
+
+
+def test_selftest_no_repair_only_tests(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    code, out, err = run(capsys, "selftest", "--no-repair")
+    assert code == 1
+    assert "km.middle(1)" not in daemon["port"].sent and "km.reboot()" not in daemon["port"].sent

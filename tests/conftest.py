@@ -31,6 +31,10 @@ def cfg(tmp_path):
         "presence_window": 1.0,
         "own_input_grace": 0.5,
         "park_steps": 2,
+        "verify_seconds": 0.4,
+        "kmbox_reboot_wait": 0.1,
+        "kmbox_reboot_settle": 0.1,
+        "selftest_point": [10, 170],
         "port": 0,
     })
     c["_scene"] = str(ctl)
@@ -54,12 +58,15 @@ class FakePort:
         self.timeout = 0.5
         self._pending = b""
         self.closed = False
+        self.on_command = None          # tests: react to a command (e.g. make a click change the screen)
 
     def write(self, data):
         cmd = data.decode().strip()
         if cmd == "\x03" or data == b"\x03":
             return len(data)
         self.sent.append(cmd)
+        if self.on_command:
+            self.on_command(cmd)
         if any(cmd.startswith(p) for p in self.hang):
             self._pending = b""
             self._late = (cmd + "\r\n>>> ").encode()

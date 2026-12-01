@@ -71,6 +71,25 @@ Reads: `screen`, `ocr`, `find`, `assert`, `refute` (text, `box`), `wait` (text, 
 Any step can carry `settle` (seconds). Boxes are `[x, y, w, h]`. The whole batch is checked
 before anything is sent; the first failed step stops it and the report says how far it got.
 
+### Self-test
+
+`routec selftest` proves clicks reach Windows: it clicks the Start button, confirms by OCR that
+the Start menu opened, and closes it. If the click does nothing it tries two recoveries in turn,
+pressing and releasing every mouse button on an empty stretch of taskbar, then restarting the
+KMBox, and reports which one worked. `routec status` and `routec doctor` show the result
+(`clicks: ok | unverified | suspect | failed`).
+
+Background: on 1 Dec 2026 Windows stopped receiving button presses from the KMBox while movement,
+wheel and keys still worked. The box reported nothing held or locked. It happened twice that
+morning, the second time after 26 idle minutes. Pressing and releasing every button did not help;
+restarting the KMBox (`km.reboot()`) fixed it the second time, and the first time clicks returned
+within minutes of a restart. Why the box gets into that state is not
+known. Until it is, run the self-test at the start of any session that clicks. `tools/diag_*.py`
+are the scripts used to narrow it down.
+
+The Start button position is `selftest_point` in the config (default `[31, 2134]`: left-aligned
+taskbar, 3840x2160 at 100% scaling). Change it if the laptop's scaling or taskbar alignment changes.
+
 ### Jobs
 
 Every input command prints its job id first. If the call is cut off, run `routec job ID`. Never
@@ -86,6 +105,8 @@ doing anything else.
 - **Picture**: no input to a black, blank or letterboxed screen (`routec wake` nudges the mouse
   to wake it).
 - **Passwords**: typing is refused while a lock screen or a visible password prompt is on screen.
+- **Dead clicks**: every click is checked for an effect. After two in a row with none, typing is
+  refused until `routec selftest` passes, so text is never typed blind into whatever has focus.
 - **Laurel**: bare `r` and `del` keys are refused (Release and Delete).
 - **OCR**: Apple Vision. If Vision fails, tesseract is used and every result says `DEGRADED`.
 
@@ -105,6 +126,7 @@ doing anything else.
 | `routec/cli.py` | the `routec` command |
 | `macos/` | launcher app source, Info.plist, launchd agent |
 | `skill/SKILL.md` | how Claude should drive Route C |
+| `tools/` | one-off diagnostic scripts (run on the Mac, from the RouteC folder) |
 
 State: `~/Library/Application Support/RouteC` (token, job journal). Logs: `~/Library/Logs/RouteC`.
 Snapshots: `Proxy/.kvm-test/routec` (newest 60 kept; they contain client material).
@@ -113,3 +135,9 @@ Settings: `~/.config/routec/config.json` overrides any key in `routec/config.py`
 ## Tests
 
 `python3 -m pytest -q` runs the whole stack against a fake ffmpeg and a fake KMBox (Linux or Mac).
+
+## Keeping the Mac and this repository in step
+
+The live copy is `~/Claude/Projects/Proxy/RouteC` on the Mac. Changes made there on 17 and 26 Nov
+2026 never reached this repository and had to be recovered. Change the code here, test it, then
+copy it to the Mac; if a fix has to be made on the Mac first, bring it back here the same day.
