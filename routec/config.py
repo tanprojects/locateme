@@ -49,6 +49,28 @@ DEFAULTS = {
     "presence_window": 15,           # seconds of no human-looking change before input is allowed
     "own_input_grace": 4,            # screen changes this soon after our own input are ours
 
+    # Outlook updating itself (new mail moves the Inbox list and the unread counts) is not a person.
+    # A change counts as an "app update" only if every changed pixel is inside these zones, the
+    # list change is whole rows that did not scroll up, nothing else (taskbar, ribbon, reading pane,
+    # cursor elsewhere) changed, and OCR confirms Outlook's mail view is in front. Frame coordinates
+    # [x0, y0, x1, y1] for the 3840x2160 laptop picture with Outlook maximised (measured on the
+    # 4 Nov 2026 15:01 frames). If the layout moves, changes simply count as a person again.
+    # Set "presence_app_zones" to null to switch this off.
+    "presence_app_frame": [3840, 2160],
+    "presence_app_zones": {
+        "mail_list": [510, 362, 2490, 2088],      # message rows (not the column header, not the scrollbar)
+        "folder_counts": [430, 330, 484, 2082],   # the [n] / bold unread counts at the right of the folder pane
+        "status_counts": [0, 2088, 420, 2112],    # "Items: n  Unread: n" in the status bar
+    },
+    "presence_app_anchors": [                     # all must be found (OCR, box = x0, y0, x1, y1)
+        {"text": "Send / Receive", "box": [0, 40, 1500, 90]},     # Outlook's ribbon
+        {"text": "Unread:", "box": [0, 2080, 700, 2120]},         # a mail folder's status bar
+    ],
+    "presence_app_row_width": 0.4,   # a list change must span this share of the list width (whole rows)
+    "presence_app_max_bursts": 2,    # more separate list-change bursts than this in the window = a person
+    "presence_app_burst_gap": 2.0,   # changes this close together are one burst
+    "presence_app_burst_max": 4.0,   # a burst longer than this (the list kept changing) = a person
+
     # Where things are written.
     "state_dir": "~/Library/Application Support/RouteC",
     "log_dir": "~/Library/Logs/RouteC",

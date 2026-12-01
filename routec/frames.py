@@ -109,9 +109,10 @@ def _content_box(thumb, dark=14):
     return bbox
 
 
-def diff_summary(a, b, threshold=40):
+def diff_summary(a, b, threshold=40, want_mask=False):
     """Compare two frames at 960x540. Returns {"changed": fraction, "bbox": frame coords or None}.
-    Uses the largest per-channel difference, so a colour change of similar brightness still counts."""
+    Uses the largest per-channel difference, so a colour change of similar brightness still counts.
+    With want_mask, also returns "mask": the 960x540 change mask (L, 0 or 255), for presence."""
     ga, gb = a.small(), b.small()
     r, g, b_ = ImageChops.difference(ga, gb).split()
     d = ImageChops.lighter(ImageChops.lighter(r, g), b_).point(lambda v: 255 if v > threshold else 0)
@@ -122,5 +123,8 @@ def diff_summary(a, b, threshold=40):
     sx = a.size[0] / ga.size[0]
     sy = a.size[1] / ga.size[1]
     fb = [int(bbox[0] * sx), int(bbox[1] * sy), int(bbox[2] * sx), int(bbox[3] * sy)]
-    return {"changed": round(n / float(ga.size[0] * ga.size[1]), 5), "bbox": fb,
-            "small_bbox": list(bbox)}
+    out = {"changed": round(n / float(ga.size[0] * ga.size[1]), 5), "bbox": fb,
+           "small_bbox": list(bbox)}
+    if want_mask:
+        out["mask"] = d
+    return out

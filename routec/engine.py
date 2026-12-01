@@ -79,7 +79,7 @@ class Engine:
     def __init__(self, cfg, log=None, km_factory=None, ocr_engine=None, start_capture=True):
         self.cfg = cfg
         self.log = log or (lambda *a: None)
-        self.presence = Presence(cfg)
+        self.presence = Presence(cfg, verify=self.outlook_mail_in_front)
         self.capture = FrameStream(cfg, self.log, on_frame=self.presence.feed)
         self.ocr = OCR(cfg, self.log, engine=ocr_engine)
         self.km = KMBox(cfg, self.log, port_factory=km_factory)
@@ -89,6 +89,18 @@ class Engine:
         if start_capture:
             self.capture.start()
         threading.Thread(target=self._idle_closer, daemon=True).start()
+
+    def outlook_mail_in_front(self, frame):
+        """Presence asks this before calling a mail-list-only change an app update: is Outlook's mail
+        view in front, in the layout the zones were measured on? (ok, why)."""
+        img = frame.image()
+        for a in self.cfg.get("presence_app_anchors") or []:
+            hits, _ = self.ocr.find(img, a["text"], tuple(a["box"]))
+            if not hits:
+                return False, "%r not found at %s" % (a["text"], list(a["box"]))
+        if not self.cfg.get("presence_app_anchors"):
+            return False, "no Outlook anchors configured"
+        return True, "Outlook mail view in front"
 
     # ── reads ───────────────────────────────────────────────────────────────────────────────
     def frame(self, fresh=False, fresh_after=None, timeout=8.0):
@@ -322,18 +334,25 @@ class Engine:
 
     def _wake(self, owner):
         leases.require(self.cfg["lease_file"], owner)
-        before = self.frame(fresh=True)
+        try:
+            before = self.frame(fresh=True)
+        except Exception:
+            before = None  # no frames at all (laptop asleep, HDMI dropped): nudge blind anyway
         self.km.open()
         self.presence.own_input(8)
         self.km.nudge()
-        deadline = time.time() + 8
+        deadline = time.time() + 15
         f = before
         while time.time() < deadline:
-            f = self.capture.get(fresh_after=f.ts, timeout=6)
+            try:
+                f = self.capture.get(fresh_after=(f.ts if f else time.time()), timeout=6)
+            except Exception:
+                continue
             if (f.health or {}).get("state") == "live":
                 break
-        return {"before": (before.health or {}).get("state"), "after": (f.health or {}).get("state"),
-                "detail": (f.health or {}).get("detail")}
+        return {"before": (before.health or {}).get("state") if before else "no_frames",
+                "after": (f.health or {}).get("state") if f else "no_frames",
+                "detail": (f.health or {}).get("detail") if f else "still no frames after nudge"}
 
     # ── batches ─────────────────────────────────────────────────────────────────────────────
     INPUT_STEPS = {"click", "rclick", "dclick", "move", "hover", "type", "key", "wheel", "click_text"}
