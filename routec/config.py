@@ -49,6 +49,14 @@ DEFAULTS = {
     "presence_window": 15,           # seconds of no human-looking change before input is allowed
     "own_input_grace": 4,            # screen changes this soon after our own input are ours
 
+    # Click health (1 Dec 2026: Windows ignored every button press for hours and sessions typed blind).
+    "verify_seconds": 1.2,           # how long to watch for a click's effect before saying "none"
+    "dead_click_limit": 2,           # this many clicks in a row with no effect -> typing is refused
+    "selftest_point": [31, 2134],    # the Start button (left-aligned taskbar, 3840x2160 at 100%)
+    "selftest_text": "Pinned",       # text that is on screen only while the Start menu is open
+    "kmbox_reboot_wait": 10,         # seconds for the box to come back after km.reboot()
+    "kmbox_reboot_settle": 4,        # then this long for Windows to re-attach its mouse and keyboard
+
     # Outlook updating itself (new mail moves the Inbox list and the unread counts) is not a person.
     # A change counts as an "app update" only if every changed pixel is inside these zones, the
     # list change is whole rows that did not scroll up, nothing else (taskbar, ribbon, reading pane,

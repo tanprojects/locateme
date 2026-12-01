@@ -23,6 +23,9 @@ INPUT (needs the lease; refused if someone is using the laptop or the picture is
   routec run STEPS.json|-           a batch in one job (see README for step types)
   routec wake                       nudge the mouse to wake a black/asleep screen
   routec calibrate                  re-measure the pointer scale
+  routec selftest [--no-repair]     prove clicks register: click Start, confirm it opened, close it.
+                                    On failure it tries to recover (release every button, restart the
+                                    KMBox) and says which worked. Run it before a session that clicks.
 
 JOBS  (every input command is a job; an error never means "did not happen")
   routec job ID [--wait S]          status/result of a job. Asking again never re-runs it.
@@ -30,6 +33,8 @@ JOBS  (every input command is a job; an error never means "did not happen")
 
 DAEMON
   routec start [--here] | stop | restart | restart-capture | logs [N] | daemon (foreground)
+
+Typing is refused after clicks stop having any effect, until selftest passes (--force overrides).
 
 Common options: --owner SLUG (or $ROUTEC_OWNER / $KVM_OWNER), --id ID (idempotency key),
 --wait S (how long to wait for a job, default 40), --async (do not wait), --json, --fresh.
@@ -238,12 +243,12 @@ def fail(status, body):
 
 
 # ── job submission ──────────────────────────────────────────────────────────────────────────
-def submit(c, a, kind, params):
+def submit(c, a, kind, params, default_wait=40, reporter=None):
     owner = owner_of(a)
     if not owner:
         return usage("input needs an owner: --owner SLUG or export ROUTEC_OWNER=SLUG (and take the lease)")
     jid = a.get("--id") or uuid.uuid4().hex[:12]
-    wait = 0.0 if a.get("--async") else float(a.get("--wait", 40))
+    wait = 0.0 if a.get("--async") else float(a.get("--wait", default_wait))
     print("job %s (%s) submitted; if this call is cut off, ask `routec job %s` - never resend" % (jid, kind, jid),
           file=sys.stderr)
     sys.stderr.flush()
@@ -251,7 +256,21 @@ def submit(c, a, kind, params):
                   timeout=wait + 15)
     if s != 200:
         return fail(s, b)
+    if reporter and not a.get("--json"):
+        reporter(b["job"])
     return report_job(b["job"], a, existing=b.get("existing"))
+
+
+def selftest_summary(j):
+    """One plain line ahead of the job report."""
+    r = j.get("result") or {}
+    if j["status"] == "done" and r.get("recovered_by"):
+        print("RECOVERED: clicks were not registering; fixed by %s. Tell Eugene." % r["recovered_by"])
+    elif j["status"] == "done":
+        print("PASS: clicks register (%s)." % r["steps"][-1]["detail"])
+    elif j.get("error_code") == "clicks_dead":
+        print("FAIL: clicks are not registering, and neither recovery step fixed it.")
+    sys.stdout.flush()
 
 
 def report_job(j, a, existing=False):
@@ -290,6 +309,8 @@ def common_params(a, p):
         p["allow_letterbox"] = True
     if a.get("--no-verify"):
         p["verify"] = False
+    if a.get("--force"):
+        p["ignore_click_health"] = True
     return p
 
 
@@ -363,6 +384,9 @@ def doctor(cfg, c):
     ocr = st["ocr"]
     row("OK" if ocr["engine"] == "vision" else "WARN", "ocr", ocr["engine"] + (
         "" if ocr["engine"] == "vision" else " - reads are DEGRADED: %s" % ocr.get("vision_error")))
+    ck = st.get("clicks") or {}
+    row({"ok": "OK", "unverified": "WARN"}.get(ck.get("state"), "FAIL"), "clicks", "%s%s" % (
+        ck.get("detail"), "" if ck.get("state") == "ok" else ": run `routec selftest` (it needs the lease)"))
     row("OK", "lease", st["lease"])
     row("OK" if not st["presence"]["active"] else "WARN", "presence", st["presence"]["verdict"])
     return 0 if all(r[0] != "FAIL" for r in rows) else 1
@@ -426,6 +450,9 @@ def dispatch(verb, a, c, cfg, J):
             print(b["verdict"])
             print("presence: %s | lease: %s | ocr: %s | jobs busy: %s" % (
                 b["presence"]["verdict"], b["lease"], b["ocr"]["engine"], b["jobs_busy"]))
+            ck = b.get("clicks") or {}
+            print("clicks: %s (%s)" % (ck.get("state", "?").upper() if ck.get("state") in ("failed", "suspect")
+                                       else ck.get("state", "?"), ck.get("detail")))
             lk = b.get("locked")
             if lk:
                 print("LOCKED: %s" % lk["why"] if lk.get("locked") else
@@ -550,6 +577,9 @@ def dispatch(verb, a, c, cfg, J):
         if a.get("--not-a-password"):
             p["not_a_password"] = True
         return submit(c, a, "type", common_params(a, p))
+    if verb == "selftest":
+        p = {"no_repair": True} if a.get("--no-repair") else {}
+        return submit(c, a, "selftest", common_params(a, p), default_wait=150, reporter=selftest_summary)
     if verb == "key":
         if not a.pos:
             return usage("key KEY [KEY...]")

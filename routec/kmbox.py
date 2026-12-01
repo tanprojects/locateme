@@ -265,6 +265,10 @@ class KMBox:
 
     def click(self, x, y, button="left", mods=(), count=1):
         self.moveto(x, y)
+        self.press(button, mods, count)
+
+    def press(self, button="left", mods=(), count=1):
+        """Press and release a button where the pointer already is."""
         try:
             for m in mods:
                 self.send("km.down(%r)" % m, 0.04)
@@ -279,6 +283,26 @@ class KMBox:
                     self.send("km.up(%r)" % m)
                 except KMBoxError:
                     pass
+
+    def reboot(self):
+        """Restart the box (ESP32 reset; it re-enumerates on the laptop) and reopen the port."""
+        try:
+            self.port.write(b"km.reboot()\r\n")
+        except Exception:
+            pass
+        self.close()
+        time.sleep(float(self.cfg.get("kmbox_reboot_wait", 10)))
+        last = None
+        for _ in range(8):
+            try:
+                self.open()
+                break
+            except KMBoxError as e:
+                last = e
+                time.sleep(3)
+        else:
+            raise KMBoxError("the KMBox did not come back after a restart: %s" % last)
+        time.sleep(float(self.cfg.get("kmbox_reboot_settle", 4)))
 
     def wheel(self, n):
         self.send("km.wheel(%d)" % int(n), 0.4)

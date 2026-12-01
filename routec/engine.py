@@ -86,6 +86,7 @@ class Engine:
         self.io = threading.RLock()            # one owner of the serial port at a time
         self.snaps = Snapshots(cfg)
         self.started = time.time()
+        self.clicks = {"selftest": None, "streak": 0}   # see click_state()
         if start_capture:
             self.capture.start()
         threading.Thread(target=self._idle_closer, daemon=True).start()
@@ -178,8 +179,161 @@ class Engine:
             "kmbox": {"open": self.km.is_open(), "port": self.km.port_name, "version": self.km.version,
                       "scale": self.km.scale, "scale_how": self.km.scale_how},
             "ocr": self.ocr.status(),
+            "clicks": self.click_state(),
             "uptime": round(time.time() - self.started, 1),
         }
+
+    # ── click health ────────────────────────────────────────────────────────────────────────
+    def click_state(self):
+        """Do mouse clicks reach Windows? ok / unverified / suspect / failed.
+
+        failed: the last self-test could not make a click register. suspect: several clicks in a
+        row changed nothing on screen. Typing is refused in both until `routec selftest` passes,
+        because text typed after a click that did not land goes to whatever has focus."""
+        st, streak = self.clicks["selftest"], self.clicks["streak"]
+        limit = int(self.cfg.get("dead_click_limit", 2))
+        if st and not st["ok"]:
+            state, detail = "failed", "self-test failed %s: %s" % (_ago(st["at"]), st["detail"])
+        elif streak >= limit:
+            state, detail = "suspect", "the last %d clicks changed nothing on screen" % streak
+        elif st:
+            state, detail = "ok", "self-test passed %s" % _ago(st["at"])
+        else:
+            state, detail = "unverified", "not tested since the daemon started"
+        return {"state": state, "detail": detail, "streak": streak}
+
+    def _watch_change(self, before, any_change=False):
+        """Watch fresh frames for up to verify_seconds for the effect of an action. Stops at the
+        first real change. A pointer-sized change (the cursor, the jiggler, a caret) is not an
+        effect for a click; for keys any change counts."""
+        wait = float(self.cfg.get("verify_seconds", 1.2))
+        t0 = time.time()
+        last = t0 + 0.2
+        while True:
+            f = self.capture.get(fresh_after=last, timeout=6)
+            last = f.ts
+            d = diff_summary(before, f)
+            sb = d.get("small_bbox")
+            real = bool(sb) and (any_change or (sb[2] - sb[0]) > 30 or (sb[3] - sb[1]) > 40)
+            if real or time.time() - t0 >= wait:
+                break
+            self.presence.own_input()
+        return {"changed": d["changed"], "bbox": d["bbox"], "effect": "visible" if real else "none",
+                "watched": round(time.time() - t0, 2)}
+
+    def _click_at(self, x, y, button, mods, count, verify):
+        """Move, take a frame with the pointer already in place, then press. Comparing against that
+        frame means pointer travel is not mistaken for the click having done something."""
+        self.km.moveto(x, y)
+        pre = None
+        if verify:
+            time.sleep(0.15)
+            pre = self.capture.get(fresh_after=time.time(), timeout=6)
+            self.presence.own_input()
+        self.km.press(button, mods, count)
+        return pre
+
+    def _start_open(self):
+        f = self.frame(fresh=True)
+        w, h = f.size
+        hits, _ = self.ocr.find(f.image(), self.cfg.get("selftest_text", "Pinned"), (0, int(h * 0.3), w, h))
+        self.presence.own_input()
+        return bool(hits)
+
+    def _wait_start(self, want, timeout=3.5):
+        deadline = time.time() + timeout
+        while True:
+            is_open = self._start_open()
+            if is_open == want or time.time() >= deadline:
+                return is_open
+
+    def _start_toggle(self, x, y):
+        """Click the Start button and see whether the Start menu changes state. Leaves it closed."""
+        was_open = self._start_open()
+        self.presence.own_input(8)
+        self.km.click(x, y)
+        now_open = self._wait_start(not was_open)
+        if now_open == was_open:
+            return False, "the Start menu stayed %s" % ("open" if was_open else "closed")
+        if not now_open:
+            return True, "the Start menu was open and the click closed it"
+        self.presence.own_input(8)
+        self.km.click(x, y)
+        if not self._wait_start(False):
+            self.km.key("esc")
+            time.sleep(1.0)
+            return True, "the Start menu opened; a second click did not close it, so Esc was sent"
+        return True, "the Start menu opened and closed again"
+
+    def _inert_taskbar_spot(self, y):
+        """An empty stretch of the taskbar, well away from any label, where a press does nothing."""
+        f = self.frame(fresh=True)
+        w, h = f.size
+        lines, _ = self.ocr.lines(f.image(), (0, max(0, y - 40), w, min(h, y + 26)))
+        spans = [(wd["x"], wd["x"] + wd["w"]) for l in lines for wd in l["words"]]
+        need = 150 * w / 3840.0
+        best, best_gap = None, 0
+        for x in range(int(w * 0.35), int(w * 0.8), max(1, int(w / 80))):
+            gap = min([max(a - x, x - b, 0) for a, b in spans] or [w])
+            if gap > best_gap:
+                best, best_gap = x, gap
+        return (best, y) if best is not None and best_gap >= need else None
+
+    def _release_buttons(self, spot):
+        """Press and release every button on an inert spot: clears a button Windows believes is
+        held down, which no ordinary left click releases."""
+        self.presence.own_input(12)
+        self.km.moveto(*spot)
+        for b in ("left", "middle", "right"):
+            self.km.send("km.%s(1)" % b, 0.08)
+            self.km.send("km.%s(0)" % b, 0.15)
+            time.sleep(0.3)
+        self.km.key("esc")                         # the right press opens the taskbar menu
+        time.sleep(0.8)
+        self.presence.own_input()
+
+    def _selftest(self, owner, p):
+        self._preflight(owner, p)
+        self._scale()
+        x, y = (int(v) for v in self.cfg["selftest_point"])
+        steps = []
+
+        def attempt(label):
+            ok, detail = self._start_toggle(x, y)
+            steps.append({"step": label, "clicks_register": ok, "detail": detail})
+            return ok
+
+        recovered = None
+        ok = attempt("click the Start button")
+        if not ok and not p.get("no_repair"):
+            spot = self._inert_taskbar_spot(y)
+            if spot:
+                self._release_buttons(spot)
+                steps.append({"step": "pressed and released left, middle and right on the empty taskbar",
+                              "at": list(spot)})
+                ok = attempt("click the Start button again")
+                if ok:
+                    recovered = "pressing and releasing every mouse button"
+            else:
+                steps.append({"step": "skipped the button release: no empty stretch of taskbar found"})
+            if not ok:
+                self.presence.own_input(40)
+                self.km.reboot()
+                steps.append({"step": "restarted the KMBox", "version": self.km.version})
+                ok = attempt("click the Start button after the restart")
+                if ok:
+                    recovered = "restarting the KMBox"
+        detail = steps[-1].get("detail") or steps[-1]["step"]
+        self.clicks["selftest"] = {"ok": ok, "at": time.time(), "detail": detail}
+        if ok:
+            self.clicks["streak"] = 0
+        report = {"ok": ok, "recovered_by": recovered, "steps": steps}
+        self.log("selftest: %s%s" % ("pass" if ok else "FAIL", (" (recovered by %s)" % recovered) if recovered else ""))
+        if not ok:
+            raise InputError("clicks_dead", "mouse clicks are not registering on the laptop (%s). Movement and "
+                             "keys may still work. Typing is refused until `routec selftest` passes. Tell Eugene."
+                             % detail, may_have_executed=True, partial=report)
+        return report
 
     # ── input jobs ──────────────────────────────────────────────────────────────────────────
     def run_job(self, job, cancel):
@@ -242,6 +396,8 @@ class Engine:
             return self._batch(p, owner, cancel, progress)
         if kind == "wake":
             return self._wake(owner)
+        if kind == "selftest":
+            return self._selftest(owner, p)
         f0 = self._preflight(owner, p)
         if kind == "calibrate":
             self.km.open()
@@ -269,11 +425,19 @@ class Engine:
         if do in ("click", "rclick", "dclick", "move", "hover", "wheel", "click_text"):
             self._scale()
         if do == "type":
+            cs = self.click_state()
+            if cs["state"] in ("failed", "suspect") and not s.get("ignore_click_health"):
+                raise InputError("dead_clicks", "not typing: %s, so focus may not be where you expect and the "
+                                 "text could land anywhere. Run `routec selftest`; if it passes, click the field "
+                                 "again and retype. (--force overrides.)" % cs["detail"], refused=True,
+                                 may_have_executed=False)
             self._check_type_safe(s)
         self.km.open()
         self.presence.own_input()
         t0 = time.time()
         out = {}
+        verify = bool(s.get("verify", True))
+        is_click = do in ("click", "rclick", "dclick", "click_text")
         try:
             if do in ("click", "rclick", "dclick"):
                 button = "right" if do == "rclick" else s.get("button", "left")
@@ -282,7 +446,7 @@ class Engine:
                 bad = [m for m in mods if m not in VALID_KEYS]
                 if bad:
                     raise Refused("unknown modifier %s; nothing was sent" % bad)
-                self.km.click(int(s["x"]), int(s["y"]), button, mods, count)
+                before = self._click_at(int(s["x"]), int(s["y"]), button, mods, count, verify)
                 out.update(x=int(s["x"]), y=int(s["y"]), button=button, count=count, mods=mods)
             elif do in ("move", "hover"):
                 self.km.moveto(int(s["x"]), int(s["y"]))
@@ -317,18 +481,21 @@ class Engine:
                                   % (s["text"], len(hits), [(h["cx"], h["cy"]) for h in hits[:6]]))
                 h = hits[int(idx or 0)]
                 dx, dy = s.get("offset", [0, 0])
-                self.km.click(h["cx"] + int(dx), h["cy"] + int(dy), s.get("button", "left"),
-                              list(s.get("mods", [])), int(s.get("count", 1)))
+                before = self._click_at(h["cx"] + int(dx), h["cy"] + int(dy), s.get("button", "left"),
+                                        list(s.get("mods", [])), int(s.get("count", 1)), verify)
                 out.update(x=h["cx"] + int(dx), y=h["cy"] + int(dy), matched=h["text"])
         finally:
             self.presence.own_input()
-        if do in ("click", "rclick", "dclick", "click_text", "key", "type") and s.get("verify", True):
-            after = self.capture.get(fresh_after=time.time() + 0.35, timeout=6)
-            d = diff_summary(before, after) if before is not None else None
-            out["screen_change"] = d and {"changed": d["changed"], "bbox": d["bbox"]}
-            if d is not None and not d["bbox"]:
-                out["warning"] = ("no visible change after this %s. Check the target on a fresh read "
-                                  "before trying again; do not just repeat it." % do)
+        if (is_click or do in ("key", "type")) and verify and before is not None:
+            sc = self._watch_change(before, any_change=not is_click)
+            out["screen_change"] = sc
+            if is_click:
+                self.clicks["streak"] = 0 if sc["effect"] == "visible" else self.clicks["streak"] + 1
+            if sc["effect"] == "none":
+                out["warning"] = ("no visible change within %.1fs of this %s%s. Confirm on a fresh read before "
+                                  "going on; do not just repeat it.%s" % (
+                                      sc["watched"], do, " (beyond pointer-sized)" if is_click else "",
+                                      " If clicks keep doing nothing, run `routec selftest`." if is_click else ""))
         out["seconds"] = round(time.time() - t0, 2)
         return out
 
@@ -406,6 +573,8 @@ class Engine:
                 if cancel.is_set():
                     raise Cancelled("before step %d" % i)
                 if s["do"] in self.INPUT_STEPS:
+                    if p.get("ignore_click_health"):
+                        s = dict(s, ignore_click_health=True)
                     if not p.get("skip_presence"):
                         self.presence.require_quiet(wait_history=False)
                     before = self.frame()
@@ -499,6 +668,11 @@ class Engine:
                             self.log("kmbox: closed after %.0fs idle" % idle)
                     finally:
                         self.io.release()
+
+
+def _ago(ts):
+    s = max(0, time.time() - ts)
+    return "%ds ago" % s if s < 90 else ("%dm ago" % (s // 60) if s < 5400 else "%dh ago" % (s // 3600))
 
 
 def _overlaps(bbox, box):
