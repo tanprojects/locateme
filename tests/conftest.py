@@ -32,6 +32,8 @@ def cfg(tmp_path):
         "own_input_grace": 0.5,
         "park_steps": 2,
         "verify_seconds": 0.4,
+        "selftest_wait": 0.6,
+        "selftest_wait_after_restart": 1.5,
         "kmbox_reboot_wait": 0.1,
         "kmbox_reboot_settle": 0.1,
         "selftest_point": [10, 170],

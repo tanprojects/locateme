@@ -87,6 +87,10 @@ within minutes of a restart. Why the box gets into that state is not
 known. Until it is, run the self-test at the start of any session that clicks. `tools/diag_*.py`
 are the scripts used to narrow it down.
 
+A slow laptop is not a dead click: on 3 Dec 2026 a healthy click took about 3.3 seconds to be read
+back and the original 3.5-second limit reported a failure. The test now waits up to 8 seconds
+(`selftest_wait`), and 15 after a KMBox restart.
+
 The Start button position is `selftest_point` in the config (default `[31, 2134]`: left-aligned
 taskbar, 3840x2160 at 100% scaling). Change it if the laptop's scaling or taskbar alignment changes.
 

@@ -248,3 +248,36 @@ def test_selftest_no_repair_only_tests(daemon, capsys):
     code, out, err = run(capsys, "selftest", "--no-repair")
     assert code == 1
     assert "km.middle(1)" not in daemon["port"].sent and "km.reboot()" not in daemon["port"].sent
+
+
+def start_menu_toggles_late(daemon, delay, works=lambda: True):
+    """Like start_menu_on_left_click, but the menu changes `delay` seconds after the press."""
+    state = {"open": False}
+
+    def toggle():
+        state["open"] = not state["open"]
+        words = [w for w in daemon["ocr"].words if w[0] != "Pinned"]
+        daemon["ocr"].words = words + ([("Pinned", 40, 100)] if state["open"] else [])
+
+    def on_command(cmd):
+        if cmd == "km.left(1)" and works():
+            threading.Timer(delay, toggle).start()
+    daemon["port"].on_command = on_command
+
+
+def test_selftest_passes_on_a_slow_laptop(daemon, capsys):
+    """3 Dec 2026: a healthy click took about 3.3s to show; the old 3.5s limit called it dead."""
+    run(capsys, "lease", "tester", "5")
+    daemon["cfg"]["selftest_wait"] = 4
+    start_menu_toggles_late(daemon, 1.2)
+    code, out, err = run(capsys, "selftest", "--wait", "120")
+    assert code == 0 and out.startswith("PASS"), out + err
+    assert "km.reboot()" not in daemon["port"].sent and "km.middle(1)" not in daemon["port"].sent
+
+
+def test_first_click_after_a_restart_may_land_late(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    port = daemon["port"]
+    start_menu_toggles_late(daemon, 1.0, works=lambda: "km.reboot()" in port.sent)
+    code, out, err = run(capsys, "selftest", "--wait", "120")
+    assert code == 0 and out.startswith("RECOVERED") and "restarting the KMBox" in out, out + err

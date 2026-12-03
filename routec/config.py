@@ -50,10 +50,14 @@ DEFAULTS = {
     "own_input_grace": 4,            # screen changes this soon after our own input are ours
 
     # Click health (1 Dec 2026: Windows ignored every button press for hours and sessions typed blind).
-    "verify_seconds": 1.2,           # how long to watch for a click's effect before saying "none"
+    "verify_seconds": 2.5,           # how long to watch for a click's effect before saying "none"
     "dead_click_limit": 2,           # this many clicks in a row with no effect -> typing is refused
     "selftest_point": [31, 2134],    # the Start button (left-aligned taskbar, 3840x2160 at 100%)
     "selftest_text": "Pinned",       # text that is on screen only while the Start menu is open
+    # How long the self-test waits for the Start menu to change. On 3 Dec 2026 a busy laptop took
+    # about 3.3s from click to the change being read back, and a 3.5s limit failed a healthy click.
+    "selftest_wait": 8,
+    "selftest_wait_after_restart": 15,   # the first click after a KMBox restart lands late
     "kmbox_reboot_wait": 10,         # seconds for the box to come back after km.reboot()
     "kmbox_reboot_settle": 4,        # then this long for Windows to re-attach its mouse and keyboard
 

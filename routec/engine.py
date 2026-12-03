@@ -240,19 +240,19 @@ class Engine:
         self.presence.own_input()
         return bool(hits)
 
-    def _wait_start(self, want, timeout=3.5):
-        deadline = time.time() + timeout
+    def _wait_start(self, want, timeout=None):
+        deadline = time.time() + float(timeout or self.cfg.get("selftest_wait", 8))
         while True:
             is_open = self._start_open()
             if is_open == want or time.time() >= deadline:
                 return is_open
 
-    def _start_toggle(self, x, y):
+    def _start_toggle(self, x, y, wait=None):
         """Click the Start button and see whether the Start menu changes state. Leaves it closed."""
         was_open = self._start_open()
-        self.presence.own_input(8)
+        self.presence.own_input(8 + float(wait or 0))
         self.km.click(x, y)
-        now_open = self._wait_start(not was_open)
+        now_open = self._wait_start(not was_open, wait)
         if now_open == was_open:
             return False, "the Start menu stayed %s" % ("open" if was_open else "closed")
         if not now_open:
@@ -298,8 +298,8 @@ class Engine:
         x, y = (int(v) for v in self.cfg["selftest_point"])
         steps = []
 
-        def attempt(label):
-            ok, detail = self._start_toggle(x, y)
+        def attempt(label, wait=None):
+            ok, detail = self._start_toggle(x, y, wait)
             steps.append({"step": label, "clicks_register": ok, "detail": detail})
             return ok
 
@@ -320,7 +320,8 @@ class Engine:
                 self.presence.own_input(40)
                 self.km.reboot()
                 steps.append({"step": "restarted the KMBox", "version": self.km.version})
-                ok = attempt("click the Start button after the restart")
+                ok = attempt("click the Start button after the restart",
+                             self.cfg.get("selftest_wait_after_restart", 15))
                 if ok:
                     recovered = "restarting the KMBox"
         detail = steps[-1].get("detail") or steps[-1]["step"]
