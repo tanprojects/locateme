@@ -9,10 +9,13 @@ Keeping Vision loaded in the daemon saves the ~1s PyObjC import every CLI call u
 If Vision fails, tesseract is used and every result says engine "tesseract (DEGRADED)".
 """
 import io
+import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 
 from PIL import Image
 
@@ -120,6 +123,21 @@ class TesseractEngine:
         return out
 
 
+def probe_image():
+    """A small picture of known text, for checking that Vision works at all."""
+    from PIL import ImageDraw, ImageFont
+    text = "Route C OCR check 12345"
+    try:
+        font = ImageFont.load_default(size=44)
+        img = Image.new("RGB", (760, 120), (255, 255, 255))
+        ImageDraw.Draw(img).text((20, 30), text, fill=(0, 0, 0), font=font)
+        return img
+    except TypeError:                              # older Pillow: draw small, then enlarge
+        img = Image.new("RGB", (190, 30), (255, 255, 255))
+        ImageDraw.Draw(img).text((5, 8), text, fill=(0, 0, 0))
+        return img.resize((760, 120), Image.LANCZOS)
+
+
 class OCR:
     def __init__(self, cfg, log=None, engine=None):
         self.cfg = cfg
@@ -129,6 +147,11 @@ class OCR:
         self._vision_error = None
         self._engine_override = engine        # tests inject a fake engine
         self._tess = TesseractEngine(cfg.get("tesseract", "tesseract"))
+        self._repair = None                   # the rebuild helper process, while one is running
+        self._repair_at = 0.0
+        self._no_wait_until = 0.0
+        self.health = {"vision_ok": None, "last_ok": None, "last_error": None, "last_error_at": None,
+                       "repairs": 0, "degraded_reads": 0}
 
     def engine(self):
         """(engine, label). Vision unless it is unavailable or configured off."""
@@ -145,9 +168,99 @@ class OCR:
                 return self._vision, VISION
         return self._tess, DEGRADED
 
+    def repairing(self):
+        return self._repair is not None and self._repair.poll() is None
+
     def status(self):
         eng, label = self.engine()
-        return {"engine": label, "vision_error": self._vision_error}
+        h = self.health
+        if label != VISION:
+            state, detail = "degraded", "Apple Vision is not available to the daemon (%s)" % self._vision_error
+        elif h["vision_ok"] is False:
+            label = DEGRADED                       # what a read would get right now
+            if self.repairing():
+                state = "repairing"
+                detail = ("Vision's model cache is being rebuilt (started %ds ago, takes about 2 minutes); "
+                          "reads recover by themselves" % (time.time() - self._repair_at))
+            else:
+                state, detail = "degraded", "Vision is failing: %s" % h["last_error"]
+        else:
+            state, detail = "ok", None
+        return {"engine": label, "vision_error": self._vision_error, "state": state, "detail": detail,
+                "repairs": h["repairs"], "degraded_reads": h["degraded_reads"]}
+
+    # ── Vision health ───────────────────────────────────────────────────────────────────────
+    def _mark_ok(self):
+        if self.health["vision_ok"] is False:
+            self.log("Vision is working again")
+        self.health["vision_ok"] = True
+        self.health["last_ok"] = time.time()
+
+    def _mark_failed(self, err):
+        if self.health["vision_ok"] is not False:
+            self.log("Vision read failed (%s)" % err)
+        self.health.update(vision_ok=False, last_error=str(err)[:240], last_error_at=time.time())
+
+    def start_repair(self):
+        """Start the helper that rebuilds Vision's model cache, unless one is already running."""
+        if self.repairing():
+            return False
+        cmd = self.cfg.get("ocr_repair_cmd") or [sys.executable, "-m", "routec.ocr_warm"]
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ, PYTHONPATH=root + os.pathsep + os.environ.get("PYTHONPATH", ""))
+        os.makedirs(self.cfg["log_dir"], exist_ok=True)
+        out = open(os.path.join(self.cfg["log_dir"], "ocr_warm.log"), "a")
+        try:
+            self._repair = subprocess.Popen([str(c) for c in cmd], cwd=root, env=env, stdout=out, stderr=out,
+                                            stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            self.log("Vision: could not start the cache rebuild helper (%s)" % e)
+            return False
+        finally:
+            out.close()
+        self._repair_at = time.time()
+        self.health["repairs"] += 1
+        self.log("Vision: rebuilding the model cache in a helper process (pid %d)" % self._repair.pid)
+        return True
+
+    def check(self):
+        """Probe Vision with a small known image; start a repair if it fails. Never waits."""
+        eng, label = self.engine()
+        if label == VISION:
+            with self._lock:
+                try:
+                    eng.lines(probe_image())
+                    self._mark_ok()
+                except Exception as e:
+                    self._mark_failed(e)
+                    self.start_repair()
+        return self.status()
+
+    def _recover(self, eng, crop, ox, oy, err):
+        """Vision failed on a real read. Start the rebuild, wait for it (15s when measured on
+        4 Dec 2026: the helper starts, then recompiles the model that is reopened on every read),
+        and only then use tesseract."""
+        self._mark_failed(err)
+        self.start_repair()
+        now = time.time()
+        wait = 0.0 if now < self._no_wait_until else float(self.cfg.get("ocr_recover_seconds", 20))
+        step = float(self.cfg.get("ocr_recover_step", 2))
+        deadline = now + wait
+        while time.time() < deadline:
+            time.sleep(min(step, max(0.05, deadline - time.time())))
+            try:
+                obs = self._tiled(eng, crop, ox, oy)
+                self._mark_ok()
+                self.log("Vision recovered %.0fs after the rebuild started" % (time.time() - self._repair_at))
+                return obs, VISION
+            except Exception as e:
+                err = e
+        if wait:
+            self._no_wait_until = time.time() + 60     # do not make every read wait while it rebuilds
+        self.health["degraded_reads"] += 1
+        self.health["last_error"] = str(err)[:240]
+        self.log("Vision still failing (%s); this read uses tesseract (DEGRADED)" % err)
+        return self._tiled(self._tess, crop, ox, oy), DEGRADED
 
     # ── tiling ──────────────────────────────────────────────────────────────────────────────
     def _tiled(self, eng, img, ox, oy, tile=(1280, 720), overlap=(256, 48)):
@@ -232,12 +345,12 @@ class OCR:
             eng, label = self.engine()
             try:
                 obs = self._tiled(eng, crop, ox, oy)
+                if label == VISION:
+                    self._mark_ok()
             except Exception as e:
                 if label != VISION:
                     raise
-                self.log("Vision read failed (%s); falling back to tesseract (DEGRADED)" % e)
-                eng, label = self._tess, DEGRADED
-                obs = self._tiled(eng, crop, ox, oy)
+                obs, label = self._recover(eng, crop, ox, oy, e)
         if box:
             obs = [l for l in obs if box[1] - 6 <= l["y"] + l["h"] // 2 <= box[3] + 6]
         return self._merge_bands(obs), label

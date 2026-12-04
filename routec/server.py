@@ -218,6 +218,16 @@ class App:
     def h_jobs(self, q, b):
         return 200, {"jobs": self.jobs.recent(int((q.get("limit") or [20])[0]))}
 
+    def h_ocr_repair(self, q, b):
+        """Check Vision; if it is failing, rebuild its model cache and wait for it to come back."""
+        ocr = self.engine.ocr
+        st = ocr.check()
+        deadline = time.time() + float((b or {}).get("wait", 0))
+        while st["state"] != "ok" and time.time() < deadline:
+            time.sleep(3)
+            st = ocr.check()
+        return 200, st
+
     def h_restart(self, q, b):
         self.engine.capture.restart()
         self.engine.presence.reset()
@@ -245,6 +255,7 @@ ROUTES = {
     ("POST", "/lease"): "h_lease", ("POST", "/release"): "h_release",
     ("POST", "/jobs"): "h_submit", ("GET", "/jobs"): "h_jobs",
     ("POST", "/capture/restart"): "h_restart", ("GET", "/frame.jpg"): "h_frame",
+    ("POST", "/ocr/repair"): "h_ocr_repair",
 }
 
 

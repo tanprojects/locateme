@@ -226,7 +226,8 @@ def test_selftest_fails_when_clicks_are_dead(daemon, capsys):
     code, out, err = run(capsys, "selftest", "--wait", "120")
     assert code == 1 and out.startswith("FAIL: clicks are not registering"), out + err
     sent = daemon["port"].sent
-    assert "km.middle(1)" in sent and "km.reboot()" in sent      # both recovery steps were tried
+    for cmd in ("km.left(1)", "km.middle(1)", "km.right(1)", "km.side1(1)", "km.side2(1)", "km.reboot()"):
+        assert cmd in sent                                       # every recovery step was tried
     code, out, err = run(capsys, "status")
     assert "clicks: FAILED" in out
     code, out, err = run(capsys, "type", "abc")
@@ -239,8 +240,8 @@ def test_selftest_recovers_by_releasing_buttons(daemon, capsys):
     start_menu_on_left_click(daemon, works=lambda: "km.middle(0)" in port.sent)
     code, out, err = run(capsys, "selftest", "--wait", "120")
     assert code == 0 and out.startswith("RECOVERED"), out + err
-    assert "pressing and releasing every mouse button" in out
-    assert "km.reboot()" not in port.sent
+    assert "pressing and releasing the middle mouse button" in out      # it names the button
+    assert "km.right(1)" not in port.sent and "km.reboot()" not in port.sent
 
 
 def test_selftest_no_repair_only_tests(daemon, capsys):
@@ -248,3 +249,51 @@ def test_selftest_no_repair_only_tests(daemon, capsys):
     code, out, err = run(capsys, "selftest", "--no-repair")
     assert code == 1
     assert "km.middle(1)" not in daemon["port"].sent and "km.reboot()" not in daemon["port"].sent
+
+
+def start_menu_toggles_late(daemon, delay, works=lambda: True):
+    """Like start_menu_on_left_click, but the menu changes `delay` seconds after the press."""
+    state = {"open": False}
+
+    def toggle():
+        state["open"] = not state["open"]
+        words = [w for w in daemon["ocr"].words if w[0] != "Pinned"]
+        daemon["ocr"].words = words + ([("Pinned", 40, 100)] if state["open"] else [])
+
+    def on_command(cmd):
+        if cmd == "km.left(1)" and works():
+            threading.Timer(delay, toggle).start()
+    daemon["port"].on_command = on_command
+
+
+def test_selftest_passes_on_a_slow_laptop(daemon, capsys):
+    """3 Dec 2026: a healthy click took about 3.3s to show; the old 3.5s limit called it dead."""
+    run(capsys, "lease", "tester", "5")
+    daemon["cfg"]["selftest_wait"] = 4
+    start_menu_toggles_late(daemon, 1.2)
+    code, out, err = run(capsys, "selftest", "--wait", "120")
+    assert code == 0 and out.startswith("PASS"), out + err
+    assert "km.reboot()" not in daemon["port"].sent and "km.middle(1)" not in daemon["port"].sent
+
+
+def test_first_click_after_a_restart_may_land_late(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    port = daemon["port"]
+    start_menu_toggles_late(daemon, 1.0, works=lambda: "km.reboot()" in port.sent)
+    code, out, err = run(capsys, "selftest", "--wait", "120")
+    assert code == 0 and out.startswith("RECOVERED") and "restarting the KMBox" in out, out + err
+
+
+def test_selftest_skips_a_button_the_box_does_not_have(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    port = daemon["port"]
+    port.reject = {"km.side1", "km.side2"}
+    start_menu_on_left_click(daemon, works=lambda: "km.reboot()" in port.sent)
+    code, out, err = run(capsys, "selftest", "--wait", "120")
+    assert code == 0 and "restarting the KMBox" in out, out + err
+    assert "has no side1 button command" in out
+
+
+def test_ocr_repair_reports_healthy_vision(daemon, capsys):
+    code, out, err = run(capsys, "ocr-repair", "--wait", "5")
+    assert code == 0 and "Apple Vision is working" in out, out + err

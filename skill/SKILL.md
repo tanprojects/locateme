@@ -48,7 +48,10 @@ Full path if PATH lacks it: `/opt/homebrew/bin/routec`.
   sleeping.
 - A read printing `WARNING: laptop picture is ...` means the laptop is not showing a live
   picture. Absent text on such a frame proves nothing.
-- OCR is Apple Vision. If a result says `tesseract (DEGRADED)`, label that read as degraded.
+- OCR is Apple Vision. If a result says `tesseract (DEGRADED)`, do not work from it: run
+  `routec ocr-repair` (it rebuilds Vision's model cache and waits, up to 2.5 minutes), then read
+  again. Only if it still says DEGRADED, carry on and label every such read as degraded. The
+  daemon also repairs this by itself: a read may take up to 40 seconds while it does.
 
 ## Writing
 

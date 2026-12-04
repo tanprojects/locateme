@@ -75,8 +75,9 @@ before anything is sent; the first failed step stops it and the report says how 
 
 `routec selftest` proves clicks reach Windows: it clicks the Start button, confirms by OCR that
 the Start menu opened, and closes it. If the click does nothing it tries two recoveries in turn,
-pressing and releasing every mouse button on an empty stretch of taskbar, then restarting the
-KMBox, and reports which one worked. `routec status` and `routec doctor` show the result
+pressing and releasing each mouse button in turn (left, middle, right, side1, side2) on an empty
+stretch of taskbar, testing after each, then restarting the KMBox. It reports which step worked
+and how long the KMBox had been idle, so the pattern behind dead clicks can be found. `routec status` and `routec doctor` show the result
 (`clicks: ok | unverified | suspect | failed`).
 
 Background: on 1 Dec 2026 Windows stopped receiving button presses from the KMBox while movement,
@@ -87,8 +88,33 @@ within minutes of a restart. Why the box gets into that state is not
 known. Until it is, run the self-test at the start of any session that clicks. `tools/diag_*.py`
 are the scripts used to narrow it down.
 
+A slow laptop is not a dead click: on 3 Dec 2026 a healthy click took about 3.3 seconds to be read
+back and the original 3.5-second limit reported a failure. The test now waits up to 8 seconds
+(`selftest_wait`), and 15 after a KMBox restart.
+
 The Start button position is `selftest_point` in the config (default `[31, 2134]`: left-aligned
 taskbar, 3840x2160 at 100% scaling). Change it if the laptop's scaling or taskbar alignment changes.
+
+### When OCR says DEGRADED
+
+Vision compiles its models once into `~/Library/Caches/org.python.python/com.apple.e5rt.e5bundlecache`,
+shared by every script run with the framework Python. macOS deletes that cache when the disk is
+nearly full (4 Dec 2026 00:30 with the disk 95% full; also 24 Nov). The daemon keeps the models in
+memory, but one is reopened from the cache on every read, so every read then fails with
+`e5rtError ... create_precompiled_compute_operation ... 13`. Short-lived scripts fare no better:
+the recompile takes about 50 seconds and they are killed first.
+
+The daemon now handles this itself:
+
+- A failed Vision read starts `routec.ocr_warm` in a fresh process, which rebuilds the cache (and
+  removes half-built leftovers). The read waits up to 40 seconds and normally completes on Vision
+  (15 seconds when the purge was reproduced). Tesseract is used only if that wait runs out.
+- Every 10 minutes the daemon probes Vision with a small test image, so a purge is repaired
+  before a session needs OCR.
+- `routec ocr-repair` checks and repairs on demand. `routec status` and `routec doctor` show
+  `ocr: vision`, or what is wrong and that it is being rebuilt.
+
+Freeing disk space on the Mac removes the trigger.
 
 ### Jobs
 
@@ -108,7 +134,8 @@ doing anything else.
 - **Dead clicks**: every click is checked for an effect. After two in a row with none, typing is
   refused until `routec selftest` passes, so text is never typed blind into whatever has focus.
 - **Laurel**: bare `r` and `del` keys are refused (Release and Delete).
-- **OCR**: Apple Vision. If Vision fails, tesseract is used and every result says `DEGRADED`.
+- **OCR**: Apple Vision, self-repairing (see below). Tesseract is the last resort and every such
+  result says `DEGRADED`.
 
 ## Files
 
