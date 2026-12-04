@@ -226,7 +226,8 @@ def test_selftest_fails_when_clicks_are_dead(daemon, capsys):
     code, out, err = run(capsys, "selftest", "--wait", "120")
     assert code == 1 and out.startswith("FAIL: clicks are not registering"), out + err
     sent = daemon["port"].sent
-    assert "km.middle(1)" in sent and "km.reboot()" in sent      # both recovery steps were tried
+    for cmd in ("km.left(1)", "km.middle(1)", "km.right(1)", "km.side1(1)", "km.side2(1)", "km.reboot()"):
+        assert cmd in sent                                       # every recovery step was tried
     code, out, err = run(capsys, "status")
     assert "clicks: FAILED" in out
     code, out, err = run(capsys, "type", "abc")
@@ -239,8 +240,8 @@ def test_selftest_recovers_by_releasing_buttons(daemon, capsys):
     start_menu_on_left_click(daemon, works=lambda: "km.middle(0)" in port.sent)
     code, out, err = run(capsys, "selftest", "--wait", "120")
     assert code == 0 and out.startswith("RECOVERED"), out + err
-    assert "pressing and releasing every mouse button" in out
-    assert "km.reboot()" not in port.sent
+    assert "pressing and releasing the middle mouse button" in out      # it names the button
+    assert "km.right(1)" not in port.sent and "km.reboot()" not in port.sent
 
 
 def test_selftest_no_repair_only_tests(daemon, capsys):
@@ -281,3 +282,18 @@ def test_first_click_after_a_restart_may_land_late(daemon, capsys):
     start_menu_toggles_late(daemon, 1.0, works=lambda: "km.reboot()" in port.sent)
     code, out, err = run(capsys, "selftest", "--wait", "120")
     assert code == 0 and out.startswith("RECOVERED") and "restarting the KMBox" in out, out + err
+
+
+def test_selftest_skips_a_button_the_box_does_not_have(daemon, capsys):
+    run(capsys, "lease", "tester", "5")
+    port = daemon["port"]
+    port.reject = {"km.side1", "km.side2"}
+    start_menu_on_left_click(daemon, works=lambda: "km.reboot()" in port.sent)
+    code, out, err = run(capsys, "selftest", "--wait", "120")
+    assert code == 0 and "restarting the KMBox" in out, out + err
+    assert "has no side1 button command" in out
+
+
+def test_ocr_repair_reports_healthy_vision(daemon, capsys):
+    code, out, err = run(capsys, "ocr-repair", "--wait", "5")
+    assert code == 0 and "Apple Vision is working" in out, out + err

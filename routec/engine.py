@@ -90,6 +90,7 @@ class Engine:
         if start_capture:
             self.capture.start()
         threading.Thread(target=self._idle_closer, daemon=True).start()
+        threading.Thread(target=self._ocr_watch, daemon=True).start()
 
     def outlook_mail_in_front(self, frame):
         """Presence asks this before calling a mail-list-only change an app update: is Outlook's mail
@@ -279,21 +280,39 @@ class Engine:
                 best, best_gap = x, gap
         return (best, y) if best is not None and best_gap >= need else None
 
-    def _release_buttons(self, spot):
-        """Press and release every button on an inert spot: clears a button Windows believes is
-        held down, which no ordinary left click releases."""
+    def _press_release(self, spot, button):
+        """Press and release one button on an inert spot. A button Windows believes is held down
+        is only released by a real press of that same button. False if the box has no such command."""
         self.presence.own_input(12)
         self.km.moveto(*spot)
-        for b in ("left", "middle", "right"):
-            self.km.send("km.%s(1)" % b, 0.08)
-            self.km.send("km.%s(0)" % b, 0.15)
-            time.sleep(0.3)
-        self.km.key("esc")                         # the right press opens the taskbar menu
-        time.sleep(0.8)
+        try:
+            self.km.send("km.%s(1)" % button, 0.08)
+            self.km.send("km.%s(0)" % button, 0.15)
+        except Rejected:
+            return False
+        time.sleep(0.3)
+        if button == "right":
+            self.km.key("esc")                     # a right press opens the taskbar menu
+            time.sleep(0.8)
         self.presence.own_input()
+        return True
+
+    def _ocr_watch(self):
+        """Probe Vision periodically so a purged model cache is rebuilt before a session needs it."""
+        every = float(self.cfg.get("ocr_check_minutes", 10)) * 60
+        if every <= 0:
+            return
+        time.sleep(min(30.0, every))
+        while True:
+            try:
+                self.ocr.check()
+            except Exception as e:
+                self.log("ocr check error: %s" % e)
+            time.sleep(every)
 
     def _selftest(self, owner, p):
         self._preflight(owner, p)
+        idle = round((time.time() - self.km.last_used) / 60) if self.km.last_used else None
         self._scale()
         x, y = (int(v) for v in self.cfg["selftest_point"])
         steps = []
@@ -308,12 +327,17 @@ class Engine:
         if not ok and not p.get("no_repair"):
             spot = self._inert_taskbar_spot(y)
             if spot:
-                self._release_buttons(spot)
-                steps.append({"step": "pressed and released left, middle and right on the empty taskbar",
-                              "at": list(spot)})
-                ok = attempt("click the Start button again")
-                if ok:
-                    recovered = "pressing and releasing every mouse button"
+                # One button at a time, testing after each, so the report says which one it was.
+                for b in ("left", "middle", "right", "side1", "side2"):
+                    if not self._press_release(spot, b):
+                        steps.append({"step": "the KMBox has no %s button command" % b})
+                        continue
+                    steps.append({"step": "pressed and released the %s button on the empty taskbar" % b,
+                                  "at": list(spot)})
+                    ok = attempt("click the Start button after the %s button" % b)
+                    if ok:
+                        recovered = "pressing and releasing the %s mouse button" % b
+                        break
             else:
                 steps.append({"step": "skipped the button release: no empty stretch of taskbar found"})
             if not ok:
@@ -328,8 +352,9 @@ class Engine:
         self.clicks["selftest"] = {"ok": ok, "at": time.time(), "detail": detail}
         if ok:
             self.clicks["streak"] = 0
-        report = {"ok": ok, "recovered_by": recovered, "steps": steps}
-        self.log("selftest: %s%s" % ("pass" if ok else "FAIL", (" (recovered by %s)" % recovered) if recovered else ""))
+        report = {"ok": ok, "recovered_by": recovered, "idle_minutes_before": idle, "steps": steps}
+        self.log("selftest: %s%s; KMBox idle %s min before" % (
+            "pass" if ok else "FAIL", (" (recovered by %s)" % recovered) if recovered else "", idle))
         if not ok:
             raise InputError("clicks_dead", "mouse clicks are not registering on the laptop (%s). Movement and "
                              "keys may still work. Typing is refused until `routec selftest` passes. Tell Eugene."

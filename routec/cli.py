@@ -10,6 +10,7 @@ READ (safe any time; no lease needed)
   routec grab OUT.png [X Y W H]     full-resolution PNG
   routec wait TEXT [--gone] [--timeout S] [--box X Y W H]  until TEXT appears (or goes)
   routec presence                   is someone using the laptop?
+  routec ocr-repair [--wait S]      if reads say DEGRADED: rebuild Apple Vision's model cache and wait
   routec view [--open]              live view URL for a browser (what Claude sees)
 
 INPUT (needs the lease; refused if someone is using the laptop or the picture is not live)
@@ -383,7 +384,11 @@ def doctor(cfg, c):
         row("OK", "pointer scale", "%.3f (%s)" % (km["scale"], km.get("scale_how")))
     ocr = st["ocr"]
     row("OK" if ocr["engine"] == "vision" else "WARN", "ocr", ocr["engine"] + (
-        "" if ocr["engine"] == "vision" else " - reads are DEGRADED: %s" % ocr.get("vision_error")))
+        "" if ocr["engine"] == "vision" else " - reads are DEGRADED: %s. Run `routec ocr-repair`."
+        % (ocr.get("detail") or ocr.get("vision_error"))))
+    if ocr.get("repairs"):
+        row("..", "ocr history", "Vision's model cache was rebuilt %d time(s) since the daemon started; "
+                                 "%d read(s) fell back to tesseract" % (ocr["repairs"], ocr.get("degraded_reads", 0)))
     ck = st.get("clicks") or {}
     row({"ok": "OK", "unverified": "WARN"}.get(ck.get("state"), "FAIL"), "clicks", "%s%s" % (
         ck.get("detail"), "" if ck.get("state") == "ok" else ": run `routec selftest` (it needs the lease)"))
@@ -450,6 +455,8 @@ def dispatch(verb, a, c, cfg, J):
             print(b["verdict"])
             print("presence: %s | lease: %s | ocr: %s | jobs busy: %s" % (
                 b["presence"]["verdict"], b["lease"], b["ocr"]["engine"], b["jobs_busy"]))
+            if b["ocr"].get("detail"):
+                print("ocr: %s" % b["ocr"]["detail"])
             ck = b.get("clicks") or {}
             print("clicks: %s (%s)" % (ck.get("state", "?").upper() if ck.get("state") in ("failed", "suspect")
                                        else ck.get("state", "?"), ck.get("detail")))
@@ -484,6 +491,14 @@ def dispatch(verb, a, c, cfg, J):
         warn_frame(b)
         out(b if J else json.dumps(b["hits"]))
         return 0 if b["hits"] else 1
+
+    if verb == "ocr-repair":
+        w = float(a.get("--wait", 150))
+        s, b = c.call("POST", "/ocr/repair", {"wait": w}, timeout=w + 30)
+        if s != 200:
+            return fail(s, b)
+        out(b if J else ("OCR: Apple Vision is working." if b["state"] == "ok" else "OCR: %s" % b.get("detail")))
+        return 0 if b["state"] == "ok" else 1
 
     if verb == "ocr":
         s, b = c.call("POST", "/ocr", {"box": ints(a.pos, 4, "ocr box"), "fresh": fresh})
@@ -579,7 +594,7 @@ def dispatch(verb, a, c, cfg, J):
         return submit(c, a, "type", common_params(a, p))
     if verb == "selftest":
         p = {"no_repair": True} if a.get("--no-repair") else {}
-        return submit(c, a, "selftest", common_params(a, p), default_wait=150, reporter=selftest_summary)
+        return submit(c, a, "selftest", common_params(a, p), default_wait=240, reporter=selftest_summary)
     if verb == "key":
         if not a.pos:
             return usage("key KEY [KEY...]")
