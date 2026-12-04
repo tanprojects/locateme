@@ -237,8 +237,9 @@ class OCR:
         return self.status()
 
     def _recover(self, eng, crop, ox, oy, err):
-        """Vision failed on a real read. Start the rebuild, wait a short while for it (the model
-        that is reopened on every read recompiles in about 4 seconds), and only then use tesseract."""
+        """Vision failed on a real read. Start the rebuild, wait for it (15s when measured on
+        4 Dec 2026: the helper starts, then recompiles the model that is reopened on every read),
+        and only then use tesseract."""
         self._mark_failed(err)
         self.start_repair()
         now = time.time()

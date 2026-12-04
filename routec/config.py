@@ -93,7 +93,7 @@ DEFAULTS = {
     # OCR.
     "ocr_engine": "vision",          # vision | tesseract. Tesseract reads are labelled DEGRADED.
     # Vision fails (e5rt error 13) after macOS purges its compiled-model cache; see ocr_warm.py.
-    "ocr_recover_seconds": 20,       # a failed read waits this long for the rebuild before using tesseract
+    "ocr_recover_seconds": 40,       # a failed read waits this long for the rebuild before using tesseract
     "ocr_recover_step": 2,           # seconds between retries while waiting
     "ocr_check_minutes": 10,         # probe Vision this often so a purge is repaired before it is needed
     "ocr_repair_cmd": None,          # tests: replace the rebuild helper command
